@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talk to Keya</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d9dbd6, #3a3d3a); --soft: light-dark(#60655f, #a5aaa3); --go: #1f7a4d; --stop: #b3372f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: light-dark(#f7f8f5, #171917); color: light-dark(#1d201d, #eceeea); }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 16px; }
+  h1 { font-size: 24px; margin: 0; }
+  #status { color: var(--soft); margin: 4px 0 20px; min-height: 24px; }
+  #status.error { color: light-dark(#a02a23, #ff9c94); }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  [hidden] { display: none !important; }
+  label { display: grid; gap: 4px; font-size: 14px; color: var(--soft); }
+  input[type=range] { min-height: 44px; width: 160px; accent-color: var(--go); }
+  select, button { font: inherit; min-height: 44px; border-radius: 8px; padding: 0 14px; }
+  select { border: 1px solid var(--line); background: transparent; color: inherit; }
+  option { color: CanvasText; background: Canvas; }
+  button { border: 0; color: #fff; background: var(--go); min-width: 120px; font-weight: 600; cursor: pointer; }
+  button.live { background: var(--stop); }
+  button:focus-visible, select:focus-visible { outline: 3px solid #4a90d9; outline-offset: 2px; }
+  .note { font-size: 14px; color: var(--soft); margin: 16px 0 0; }
+  #speed { font-size: 14px; color: var(--soft); margin: 16px 0 0; min-height: 21px; }
+  #talk { border-top: 1px solid var(--line); margin-top: 12px; }
+  #talk p { margin: 12px 0; overflow-wrap: anywhere; }
+  #talk b { display: block; font-size: 13px; color: var(--soft); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Talk to Keya</h1>
+  <p id="status" role="status">Use earphones, then press Call.</p>
+  <div class="controls">
+    <button id="call">Call</button>
+    <label>Service
+      <select id="service"><option value="gemini">Gemini Live 1</option><option value="gpt">GPT-Live 1.2</option></select>
+    </label>
+    <label data-only="gpt" hidden>Voice
+      <select id="gptVoice"><option value="nira">Nira, Hindi</option><option value="aabha">Aabha, Indian English</option></select>
+    </label>
+    <label data-only="gemini">Voice
+      <select id="voice">
+        <option value="en-in-advisor-10">1. Hinglish, relaxed</option>
+        <option value="en-in-concierge-3">2. Hinglish, professional, low</option>
+        <option value="en-in-storyteller-1">3. Hinglish, young, clear</option>
+        <option value="hi-in-techagent-11">4. Hindi, clear, friendly</option>
+        <option value="hi-in-assistant-9">5. Hindi, young, natural</option>
+        <option value="Zephyr">6. The first voice (Zephyr)</option>
+      </select>
+    </label>
+    <label data-only="gemini">Accent
+      <select id="language"><option value="hi-IN">Hindi</option><option value="en-IN">Indian English</option></select>
+    </label>
+    <label>Style
+      <select id="style"><option value="calm">Calm</option><option value="natural">Natural</option><option value="lively">Lively</option></select>
+    </label>
+    <label data-only="gemini"><span>Temperature: <output id="tempValue">0.6</output></span>
+      <input id="temperature" type="range" min="0" max="2" step="0.1" value="0.6">
+    </label>
+    <label>Wait before replying
+      <select id="pause"><option value="500">Short</option><option value="800" selected>Normal</option><option value="1200">Long</option></select>
+    </label>
+    <label data-only="gemini">Interrupting her
+      <select id="interrupt"><option value="balanced">Balanced: ignores "haan"</option><option value="easy">Easy: any sound</option><option value="never">Never</option></select>
+    </label>
+  </div>
+  <p class="note">Keya is an AI in testing. Your voice is sent to <span id="company">Google</span> to create her replies, and we do not save the call. Please do not share private details. Calls end after 5 minutes.</p>
+  <p id="speed"></p>
+  <p class="note" id="cost" hidden></p>
+  <p id="callback" role="status"></p>
+  <div id="talk"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const MIC_WORKLET = `registerProcessor('mic', class extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Int16Array(sampleRate / 25); this.n = 0; }
+  process(inputs) {
+    const input = inputs[0][0];
+    if (input) for (const s of input) {
+      this.buf[this.n++] = Math.max(-1, Math.min(1, s)) * 32767;
+      if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+    }
+    return true;
+  }
+});`;
+
+/* Decides which microphone audio reaches her while she is speaking.
+   easy: everything, so any sound stops her. balanced: held back until it has
+   lasted like real speech, so "haan" or a cough is ignored. never: nothing. */
+class InterruptGate {
+  constructor(rule) { this.rule = rule; this.reset(); }
+  reset() { this.held = []; this.voiceMs = 0; this.quietMs = 0; this.open = false; }
+  // Takes one 40 ms chunk, returns the chunks to send now.
+  pass(pcm, loud, sheIsSpeaking) {
+    if (this.rule === 'easy') return [pcm];
+    if (!sheIsSpeaking) {
+      // They began just before she finished: that is their turn, so keep its start.
+      const out = this.rule === 'balanced' && this.voiceMs && !this.open ? [...this.held, pcm] : [pcm];
+      this.reset();
+      return out;
+    }
+    if (this.open) return [pcm];
+    const silence = new Int16Array(pcm.length);
+    if (this.rule === 'never') return [silence];
+    this.held.push(pcm);
+    if (loud) { this.voiceMs += 40; this.quietMs = 0; } else this.quietMs += 40;
+    if (this.voiceMs >= 600) {
+      this.open = true;
+      return this.held.splice(0);
+    }
+    if (this.quietMs > 240) { this.held = this.held.slice(-5); this.voiceMs = 0; }
+    return [silence];
+  }
+}
+
+const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
+const SETTINGS = ['service', 'gptVoice', 'voice', 'language', 'style', 'temperature', 'pause', 'interrupt'];
+let current = null;   // the call in progress
+
+function status(text, isError = false) {
+  $('status').textContent = text;
+  $('status').className = isError ? 'error' : '';
+}
+
+function rms(pcm) {
+  let sum = 0;
+  for (const s of pcm) sum += s * s;
+  return Math.sqrt(sum / pcm.length);
+}
+
+function addText(call, who, text) {
+  // GPT-Live: both can speak at once, so each keeps their own line while they go on.
+  const last = call.lines[who];
+  if (call.gpt && last && performance.now() - last.at < 1500) {
+    last.at = performance.now();
+    last.line.textContent += text;
+    return;
+  }
+  if (call.gpt || call.speaker !== who) {
+    call.speaker = who;
+    const p = document.createElement('p'), b = document.createElement('b');
+    b.textContent = who === 'you' ? 'You' : 'Keya';
+    call.line = document.createElement('span');
+    p.append(b, call.line);
+    $('talk').append(p);
+  }
+  call.line.textContent += text;
+  call.lines[who] = { line: call.line, at: performance.now() };
+  call.line.scrollIntoView({ block: 'nearest' });
+}
+
+function play(call, data) {
+  const pcm = new Int16Array(data);
+  if (!pcm.length) return;
+  const now = performance.now(), ahead = call.playAt - call.speaker_ctx.currentTime;
+  // GPT-Live sends silence too: it is not a reply, and dropping some catches up after a delay.
+  const silent = call.gpt && rms(pcm) < 200;
+  if (silent && ahead > 0.3) return;
+  // A small "haan" from her while they are still talking is not her reply either.
+  const overlapping = call.gpt && now - call.lastVoice < 250;
+  if (!call.replying && !silent && !overlapping) {
+    call.replying = true;
+    if (call.lastVoice) {
+      call.waits.push((now - call.lastVoice) / 1000);
+      const average = call.waits.reduce((a, b) => a + b) / call.waits.length;
+      $('speed').textContent = `Reply time: about ${call.waits.at(-1).toFixed(1)} sec (average ${average.toFixed(1)})`;
+      call.lastVoice = 0;
+    }
+  }
+  const buffer = call.speaker_ctx.createBuffer(1, pcm.length, 24000);
+  const out = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
+  const source = call.speaker_ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(call.speaker_ctx.destination);
+  call.playAt = Math.max(call.playAt, call.speaker_ctx.currentTime + (call.gpt ? 0.12 : 0.04));
+  source.start(call.playAt);
+  call.playAt += buffer.duration;
+  if (!silent) call.voiceUntil = call.playAt;
+  call.sources.add(source);
+  source.onended = () => call.sources.delete(source);
+}
+
+function stopPlaying(call) {
+  call.sources.forEach(s => s.stop());
+  call.sources.clear();
+  call.playAt = 0;
+}
+
+function end(call, text, isError) {
+  if (current !== call) return;
+  current = null;
+  stopPlaying(call);
+  call.ws?.close();
+  call.mic?.getTracks().forEach(t => t.stop());
+  call.mic_ctx?.close();
+  call.speaker_ctx?.close();
+  $('call').textContent = 'Call';
+  $('call').className = '';
+  SETTINGS.forEach(id => $(id).disabled = false);
+  status(text, isError);
+}
+
+async function start() {
+  const gpt = $('service').value === 'gpt';
+  const call = current = { gpt, lines: {}, voiceUntil: 0, sources: new Set(), playAt: 0, waits: [], lastVoice: 0, replying: false };
+  $('call').textContent = 'End';
+  $('call').className = 'live';
+  SETTINGS.forEach(id => $(id).disabled = true);
+  $('talk').replaceChildren();
+  $('speed').textContent = '';
+  $('cost').textContent = '';
+  $('callback').textContent = '';
+  status('Asking for the microphone…');
+  try {
+    call.speaker_ctx = new AudioContext({ sampleRate: 24000 });
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (current !== call) { mic.getTracks().forEach(t => t.stop()); return; }
+    call.mic = mic;
+    call.mic_ctx = new AudioContext({ sampleRate: gpt ? 24000 : 16000 });
+    const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' }));
+    await call.mic_ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    return end(call, e.name === 'NotAllowedError' ? 'Microphone access was not allowed. Allow it in the browser, then press Call.' : `Could not start the microphone: ${e.message}`, true);
+  }
+  if (current !== call) return;
+  status('Calling…');
+  const query = new URLSearchParams({ service: $('service').value, voice: $(gpt ? 'gptVoice' : 'voice').value, language: $('language').value, style: $('style').value, temperature: $('temperature').value, pause_ms: $('pause').value });
+  const ws = call.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/call?${query}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = ({ data }) => {
+    if (current !== call) return;
+    if (typeof data !== 'string') return play(call, data);
+    const msg = JSON.parse(data);
+    if (msg.type === 'ready') {
+      status('Connected. Just talk normally.');
+      const node = new AudioWorkletNode(call.mic_ctx, 'mic');
+      const gate = new InterruptGate(gpt ? 'easy' : $('interrupt').value);
+      node.port.onmessage = ({ data: pcm }) => {
+        // Loud enough to be speech: remember when, to measure her reply time.
+        const loud = rms(pcm) > 600;
+        const speaking = gpt ? call.speaker_ctx.currentTime < call.voiceUntil : call.sources.size > 0;
+        if (loud && !speaking) { call.lastVoice = performance.now(); if (gpt) call.replying = false; }
+        for (const chunk of gate.pass(pcm, loud, speaking)) if (ws.readyState === 1) ws.send(chunk.buffer);
+      };
+      call.mic_ctx.createMediaStreamSource(call.mic).connect(node);
+    } else if (msg.type === 'interrupted') { stopPlaying(call); call.replying = false; call.speaker = null; }
+    else if (msg.type === 'turn_end') { call.replying = false; }
+    else if (msg.type === 'cost') $('cost').textContent = `Cost of this call so far: $${msg.usd.toFixed(3)}`;
+    else if (msg.type === 'notice') status(msg.text);
+    else if (msg.type === 'callback') $('callback').textContent = msg.text;
+    else if (msg.type === 'ended') end(call, msg.text);
+    else if (msg.type === 'error') end(call, msg.text, true);
+    else addText(call, msg.type, msg.text);
+  };
+  ws.onclose = () => end(call, 'The call ended.', false);
+}
+
+$('cost').hidden = !LOCAL;   // cost is for us, not for testers
+$('service').onchange = () => {
+  document.querySelectorAll('[data-only]').forEach(el => el.hidden = el.dataset.only !== $('service').value);
+  $('company').textContent = $('service').value === 'gpt' ? 'OpenAI' : 'Google';
+};
+$('service').onchange();
+$('temperature').oninput = () => $('tempValue').textContent = Number($('temperature').value).toFixed(1);
+$('call').onclick = () => current ? end(current, 'Call ended. Press Call to talk again.') : start();
+</script>
+</body>
+</html>

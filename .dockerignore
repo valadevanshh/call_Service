@@ -1,0 +1,10 @@
+# Only what is listed here goes into the image: recordings, phone numbers and keys can never slip in.
+*
+!requirements.txt
+!service
+!trial/phone.py
+!trial/server.py
+!trial/hello_*.ulaw
+!trial/ticket_prompt.txt
+**/__pycache__
+**/.DS_Store

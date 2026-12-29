@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keya live calls</title>
+<style>
+:root { --ink:#17202a; --soft:#5b6673; --line:#dfe4ea; --back:#f5f7f9; --card:#fff; --blue:#1f5fae; --green:#16794c; --red:#b3261e; }
+* { box-sizing:border-box }
+body { margin:0; font:15px/1.5 system-ui, sans-serif; color:var(--ink); background:var(--back) }
+header { display:flex; gap:16px; align-items:center; padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line) }
+h1 { font-size:18px; margin:0 } #count { color:var(--soft) } #autobox { margin-left:auto; font-size:14px; cursor:pointer } #link { font-size:13px; color:var(--soft) } #link.off { color:var(--red); font-weight:600 }
+main { display:grid; grid-template-columns:minmax(300px,400px) 1fr; height:calc(100vh - 57px) }
+#calls { overflow:auto; border-right:1px solid var(--line); padding:12px } #empty { color:var(--soft); padding:20px 8px }
+.call { display:block; width:100%; text-align:left; font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; cursor:pointer }
+.call.open { border-color:var(--blue); box-shadow:0 0 0 1px var(--blue) }
+.top { display:flex; justify-content:space-between; gap:8px } .name { font-weight:600 } .time { font-variant-numeric:tabular-nums; color:var(--soft) }
+.state { font-size:13px; color:var(--soft) } .state.talking { color:var(--green); font-weight:600 }
+.last { font-size:13px; color:var(--soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#view { display:flex; flex-direction:column; min-width:0; min-height:0 }
+#bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:12px 24px; background:var(--card); border-bottom:1px solid var(--line) }
+#bar h2 { font-size:17px; margin:0 auto 0 0 }
+button.act { font:inherit; font-weight:600; padding:7px 14px; border-radius:7px; border:1px solid var(--line); background:var(--card); cursor:pointer }
+#listen { background:var(--blue); color:#fff; border-color:var(--blue) } #listen.on { background:var(--green); border-color:var(--green) } #end { color:var(--red); border-color:var(--red) }
+.meter { width:70px; height:6px; border-radius:3px; background:var(--line); overflow:hidden } .meter i { display:block; height:100%; width:0; background:var(--green) } .meters { display:flex; gap:12px; font-size:12px; color:var(--soft) }
+#talk { flex:1; overflow:auto; padding:18px 24px }
+.say { max-width:680px; margin:0 0 10px } .say b { font-size:12px; color:var(--soft); display:block } .say p { margin:0; padding:8px 12px; border-radius:8px; background:var(--card); border:1px solid var(--line); display:inline-block; white-space:pre-wrap }
+.say.keya p { background:#e8f0fa; border-color:#cbdcf1 }
+#result { padding:12px 24px; border-top:1px solid var(--line); background:var(--card); max-height:40%; overflow:auto } #result dl { display:grid; grid-template-columns:max-content 1fr; gap:2px 16px; margin:8px 0 0; font-size:14px } dt { color:var(--soft) } dd { margin:0 } audio { width:100% }
+[hidden] { display:none !important }
+@media (max-width:760px) { main { grid-template-columns:1fr; height:auto } #calls { border-right:0; max-height:40vh } #talk { min-height:40vh } }
+</style>
+</head>
+<body>
+<header><h1>Keya live calls</h1><span id="count"></span><label id="autobox"><input type="checkbox" id="auto"> Listen automatically</label><span id="link">Connecting</span></header>
+<main>
+  <div id="calls"><p id="empty">No calls yet. A call appears here as soon as Keya dials.</p></div>
+  <section id="view">
+    <div id="bar" hidden>
+      <h2 id="who"></h2>
+      <div class="meters" id="meters" hidden><span><span id="them">Them</span><div class="meter"><i id="m0"></i></div></span><span>Keya<div class="meter"><i id="m1"></i></div></span></div>
+      <button class="act" id="listen">Listen live</button><button class="act" id="end">End call</button>
+    </div>
+    <div id="talk"></div>
+    <div id="result" hidden></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id), socket = path => new WebSocket(`ws://${location.host}${path}`);
+const STATES = {dialling:"Dialling", ringing:"Ringing", talking:"Talking", transferring:"With the team", done:"Finished", saving:"Saving the result"};
+const ENDED = {keya:"Keya ended it", them:"They hung up", "time limit":"6 minute limit", silence:"Long silence", "you":"You ended it", transferred:"Handed to the team"};
+let calls = [], open = null, ear = null, audio = null, next = 0, shown = "", resultFor = null;
+
+// Runs at the phone's own rate. At the computer's rate every small piece is converted separately, and each join clicks.
+const phoneSound = () => new AudioContext({sampleRate: 8000, latencyHint: "playback"});
+function clock(s) { return s == null ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`; }
+function make(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+const heard = new Set();
+function autoListen() {
+  if (!$("auto").checked || ear) return;
+  const c = calls.find(c => c.state === "talking" && !heard.has(c.token)); if (!c) return;
+  open = c.token; shown = ""; listen();
+}
+$("auto").onchange = () => { audio ||= phoneSound(); audio.resume(); autoListen(); };  // browsers allow sound only after a click
+
+function draw() {
+  const talking = calls.filter(c => c.state === "talking").length, ringing = calls.filter(c => ["dialling", "ringing"].includes(c.state)).length;
+  $("count").textContent = [talking && `${talking} talking`, ringing && `${ringing} ringing`].filter(Boolean).join(", ") || "Nobody on a call";
+  $("empty").hidden = calls.length > 0;
+  if (!calls.some(c => c.token === open)) open = null;
+  if (!open && calls.length) open = calls[0].token;
+  document.querySelectorAll(".call").forEach(e => { if (!calls.some(c => c.token === e.dataset.token)) e.remove(); });
+  calls.forEach((c, i) => {
+    let e = document.querySelector(`.call[data-token="${c.token}"]`);
+    if (!e) {
+      e = make("button", "call"); e.dataset.token = c.token;
+      const top = make("div", "top"); top.append(make("span", "name"), make("span", "time"));
+      e.append(top, make("div", "state"), make("div", "last"));
+      e.onclick = () => { if (open !== c.token) { stopListening(); open = c.token; shown = ""; draw(); } };
+    }
+    if ($("calls").children[i + 1] !== e) $("calls").insertBefore(e, $("calls").children[i + 1] || null);
+    e.classList.toggle("open", c.token === open);
+    e.querySelector(".name").textContent = c.name; e.querySelector(".time").textContent = clock(c.seconds);
+    const s = e.querySelector(".state"); s.className = "state " + c.state;
+    s.textContent = c.state === "done" ? (c.answered ? ENDED[c.ended_by] || "Finished" : `Not connected${c.cause ? ": " + c.cause : ""}`) : STATES[c.state];
+    const l = c.lines.at(-1); e.querySelector(".last").textContent = l ? `${l.who === "keya" ? "Keya" : c.short}: ${l.text.trim()}` : "";
+  });
+  view();
+}
+
+function view() {
+  const c = calls.find(c => c.token === open); $("bar").hidden = !c; if (!c) return;
+  $("who").textContent = c.name; $("them").textContent = c.short;
+  $("listen").hidden = c.state !== "talking"; $("end").hidden = ["done", "saving"].includes(c.state);
+  $("listen").textContent = ear ? "Stop listening" : "Listen live"; $("listen").className = "act" + (ear ? " on" : ""); $("meters").hidden = !ear;
+  const now = c.token + JSON.stringify(c.lines);
+  if (now !== shown) {
+    const t = $("talk"), bottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80 || !shown.startsWith(c.token);
+    t.replaceChildren(...c.lines.filter(l => l.text.trim()).map(l => { const d = make("div", "say " + l.who); d.append(make("b", "", `${l.who === "keya" ? "Keya" : c.short}  ${clock(l.ms / 1000)}`), make("p", "", l.text.trim())); return d; }));
+    if (!c.lines.length) t.append(make("p", "state", c.state === "done" ? "Nothing was said on this call." : "Waiting for someone to speak."));
+    if (bottom) t.scrollTop = t.scrollHeight; shown = now;
+  }
+  const done = c.state === "done" && c.answered; $("result").hidden = !done;
+  if (done && resultFor !== c.token) {
+    resultFor = c.token; const player = make("audio"); player.controls = true; player.src = `/recording/${c.token}`; $("result").replaceChildren(player);
+    const list = make("dl"); for (const [k, v] of Object.entries(c.details || {})) if (v) { const n = k.replaceAll("_", " "); list.append(make("dt", "", n[0].toUpperCase() + n.slice(1)), make("dd", "", v)); } $("result").append(list);
+  }
+}
+
+function stopListening() { if (ear) { const e = ear; ear = null; e.close(); view(); } }
+async function listen() {
+  if (ear) return stopListening();
+  audio ||= phoneSound(); await audio.resume(); next = 0;
+  if (ear) return;
+  heard.add(open); const e = ear = socket(`/listen/${open}`); e.binaryType = "arraybuffer";
+  e.onmessage = m => {
+    if (ear !== e) return;
+    const both = new Int16Array(m.data), n = both.length / 2, b = audio.createBuffer(1, n, 8000), out = b.getChannelData(0); let a = 0, k = 0;
+    for (let i = 0; i < n; i++) { const t = both[2 * i], y = both[2 * i + 1]; out[i] = Math.max(-1, Math.min(1, (t + y) / 32768)); a = Math.max(a, Math.abs(t)); k = Math.max(k, Math.abs(y)); }
+    $("m0").style.width = Math.min(100, a / 160) + "%"; $("m1").style.width = Math.min(100, k / 160) + "%";
+    if (next < audio.currentTime || next > audio.currentTime + 1.5) next = audio.currentTime + 0.35;
+    const s = audio.createBufferSource(); s.buffer = b; s.connect(audio.destination); s.start(next); next += b.duration;
+  };
+  e.onclose = () => { if (ear === e) { ear = null; view(); } };
+  view();
+}
+$("listen").onclick = listen;
+$("end").onclick = async () => { const c = calls.find(c => c.token === open); if (c && confirm(`End the call with ${c.name}?`)) await fetch(`/stop/${c.token}`, {method:"POST"}); };
+
+function connect() {
+  const s = socket("/live");
+  s.onopen = () => { $("link").textContent = "Live"; $("link").className = ""; };
+  s.onmessage = m => { calls = JSON.parse(m.data); autoListen(); draw(); };
+  s.onclose = () => { $("link").textContent = "Not connected. Trying again"; $("link").className = "off"; setTimeout(connect, 2000); };
+}
+connect();
+</script>
+</body>
+</html>
