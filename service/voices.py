@@ -18,7 +18,7 @@ import httpx
 import numpy as np
 import websockets
 
-from . import files, gemini, money, store, talk
+from . import files, gemini, money, settings, store, talk
 from .sample import mp3
 
 import phone
@@ -150,6 +150,8 @@ def sample_name(provider: str, model: str, voice: str) -> str:
 
 async def make_samples(pool, stopping: asyncio.Event) -> int:
     """One sentence of every voice, once. They stay in the storage, so nothing is paid twice."""
+    if not settings.generate_voice_samples():
+        return 0
     if not (box := files.storage()):
         return 0
     todo = [(s["provider"], m["model"], v) for s in await store.catalogs(pool) for m in s["catalog"] for v in m["voices"]

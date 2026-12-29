@@ -172,6 +172,7 @@ def test_nothing_is_spoken_when_it_cannot_be_stored(monkeypatch):
     monkeypatch.setattr(voices.files, "storage", Box)
     monkeypatch.setattr(voices.store, "catalogs", catalogs)
     monkeypatch.setattr(voices, "say", say)
+    monkeypatch.setenv("GENERATE_VOICE_SAMPLES", "true")
     with pytest.raises(RuntimeError, match="container"):
         asyncio.run(voices.make_samples(None, asyncio.Event()))
 
@@ -198,7 +199,30 @@ def test_it_stops_asking_when_no_voice_can_be_made(monkeypatch):
     monkeypatch.setattr(voices.files, "storage", Box)
     monkeypatch.setattr(voices.store, "catalogs", catalogs)
     monkeypatch.setattr(voices, "say", say)
+    monkeypatch.setenv("GENERATE_VOICE_SAMPLES", "1")
     assert asyncio.run(voices.make_samples(None, asyncio.Event())) == 0 and len(asked) == 20
+
+
+@pytest.mark.parametrize("flag", [None, "", "false", "0", "no"])
+def test_make_samples_is_skipped_unless_generate_voice_samples_is_on(monkeypatch, flag):
+    asked = []
+
+    async def catalogs(_pool):
+        asked.append("catalogs")
+        return [{"provider": "google", "catalog": [{"model": "m", "voices": [{"id": "a", "language": "Hindi"}]}]}]
+
+    async def say(*_):
+        asked.append("say")
+        raise AssertionError("spoken")
+
+    monkeypatch.setattr(voices.store, "catalogs", catalogs)
+    monkeypatch.setattr(voices, "say", say)
+    if flag is None:
+        monkeypatch.delenv("GENERATE_VOICE_SAMPLES", raising=False)
+    else:
+        monkeypatch.setenv("GENERATE_VOICE_SAMPLES", flag)
+    assert asyncio.run(voices.make_samples(None, asyncio.Event())) == 0
+    assert asked == []
 
 
 def test_in_two_hours_is_worked_out_here_on_india_time(monkeypatch):

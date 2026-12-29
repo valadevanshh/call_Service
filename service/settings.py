@@ -36,6 +36,11 @@ def is_test(campaign_id: object) -> bool:
     return APP_ENV == "dev" and str(campaign_id) not in REAL_CAMPAIGNS
 
 
+def generate_voice_samples() -> bool:
+    """Automatic preview samples spend Gemini/OpenAI quota. Off unless GENERATE_VOICE_SAMPLES is true or 1."""
+    return (os.environ.get("GENERATE_VOICE_SAMPLES") or "").strip().lower() in ("1", "true")
+
+
 def telephony_provider() -> str:
     """plivo unless TELEPHONY_PROVIDER says otherwise. Empty means Plivo, so old env files keep working."""
     name = (os.environ.get("TELEPHONY_PROVIDER") or "plivo").strip().lower()
