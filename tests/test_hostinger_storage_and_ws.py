@@ -40,6 +40,21 @@ def test_calls_open_flag_and_hold_file(tmp_path, monkeypatch):
     assert asyncio.run(files.calls_open()) is False
 
 
+def test_local_box_exists_for_voice_samples(tmp_path, monkeypatch):
+    rec_dir = tmp_path / "recordings"
+    monkeypatch.setenv("CALL_RECORDINGS_DIR", str(rec_dir))
+    box = files.storage()
+    assert box is not None
+
+    async def check():
+        async with box:
+            assert await box.exists() is True
+        missing = files._LocalBox(tmp_path / "no-such-dir")
+        assert await missing.exists() is False
+
+    asyncio.run(check())
+
+
 def test_listening_line_builds_backend_ws_url_and_enqueues():
     line = listening.Line("https://api.example.com", "secret-123")
     assert line.ws_url == "wss://api.example.com/api/calling/ws/ingest"

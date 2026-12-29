@@ -230,3 +230,32 @@ def test_in_dev_only_a_named_campaign_rings_real_people_and_it_is_no_test(monkey
     assert settings.may_ring(stranger, real) and not settings.may_ring(stranger, other) and not settings.may_ring(stranger)
     assert settings.is_test(other) and not settings.is_test(real)
     assert stranger not in settings.ONLY_THESE                   # only our own phones ring outside the calling hours
+
+
+def test_windows_stop_signals_fall_back_when_asyncio_handlers_are_missing(monkeypatch):
+    """Windows raises NotImplementedError from loop.add_signal_handler."""
+    import signal
+    from service import main
+
+    previous = {name: signal.getsignal(name) for name in (signal.SIGINT, signal.SIGTERM)}
+
+    async def run():
+        stopping = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def missing(*_args, **_kw):
+            raise NotImplementedError
+
+        monkeypatch.setattr(loop, "add_signal_handler", missing)
+        main.install_stop_signals(stopping)
+        handler = signal.getsignal(signal.SIGINT)
+        assert callable(handler)
+        handler(signal.SIGINT, None)
+        await asyncio.sleep(0)
+        assert stopping.is_set()
+
+    try:
+        asyncio.run(run())
+    finally:
+        for name, handler in previous.items():
+            signal.signal(name, handler)

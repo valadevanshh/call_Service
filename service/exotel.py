@@ -137,15 +137,49 @@ def call_sid_of(body: dict) -> str | None:
     return call.get("Sid") or call.get("sid")
 
 
+def _as_amount(value) -> float | None:
+    if value is None or isinstance(value, (dict, list, bool)):
+        return None
+    try:
+        return float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_balance(body: dict) -> tuple[float | None, str]:
+    """Read Exotel Balance.json. Live accounts send Balance.Amount; the docs show Account.BalanceData.Balance."""
+    currency = "INR"
+    if not isinstance(body, dict):
+        return None, currency
+    account = body.get("Account") or body.get("account") or {}
+    data = account.get("BalanceData") or account.get("balanceData") or body.get("BalanceData") or {}
+    if isinstance(data, dict):
+        currency = data.get("Currency") or data.get("currency") or currency
+        raw = data.get("Balance")
+        if isinstance(raw, dict):
+            amount = _as_amount(raw.get("Amount", raw.get("amount")))
+            currency = raw.get("Currency") or raw.get("currency") or currency
+            if amount is not None:
+                return amount, currency
+        elif (amount := _as_amount(raw)) is not None:
+            return amount, currency
+        if (amount := _as_amount(data.get("Amount", data.get("amount")))) is not None:
+            return amount, currency
+    bal = body.get("Balance") if "Balance" in body else body.get("balance")
+    if isinstance(bal, dict):
+        currency = bal.get("Currency") or bal.get("currency") or currency
+        amount = _as_amount(bal.get("Amount", bal.get("amount", bal.get("Balance"))))
+        return amount, currency
+    return _as_amount(bal), currency
+
+
 async def health() -> dict:
     """Whether Exotel will take a call. Trial keys often cannot read Balance: then any 200 from the account is enough."""
     try:
         async with client() as web:
             reply = await web.get("Balance.json")
             if reply.status_code == 200:
-                data = ((reply.json().get("Account") or {}).get("BalanceData") or {})
-                amount = float(data.get("Balance") or 0)
-                currency = data.get("Currency") or "INR"
+                amount, currency = parse_balance(reply.json())
                 return {"ok": True, "status": 200, "amount": amount, "currency": currency, "note": ""}
             if reply.status_code in (403, 404):
                 probe = await web.get("Calls.json", params={"PageSize": 1})

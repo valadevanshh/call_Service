@@ -44,6 +44,23 @@ SWITCH_EVERY = 5     # seconds between two looks whether prod may ring people
 beat = {"at": 0.0, "stopping": False, "full_until": 0.0, "check_now": False, "open": settings.APP_ENV != "prod"}
 
 
+def install_stop_signals(stopping: asyncio.Event) -> None:
+    """Ask the calling loop to stop on Ctrl+C or SIGTERM. Windows has no asyncio signal handlers."""
+    loop = asyncio.get_running_loop()
+
+    def stop(*_args) -> None:
+        loop.call_soon_threadsafe(stopping.set)
+
+    for name in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(name, stopping.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:
+                signal.signal(name, stop)
+            except (ValueError, OSError):
+                pass
+
+
 @phone.app.get("/healthz")
 async def healthz() -> dict:
     """Azure restarts the service when this fails: when the loop that rings people has stood still."""
@@ -345,8 +362,7 @@ async def main() -> None:
     beat["at"] = asyncio.get_running_loop().time()
     pool = await store.connect()
     stopping = asyncio.Event()
-    for name in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(name, stopping.set)
+    install_stop_signals(stopping)
     servers = [uvicorn.Server(uvicorn.Config(phone.app, host=HOST, port=PORT, access_log=False, log_level="warning"))]
     if settings.APP_ENV == "dev" and os.environ.get("ENABLE_TRIAL_UI", "").lower() in ("1", "true"):  # the live listening page of the trial, on this computer only
         servers.append(uvicorn.Server(uvicorn.Config(phone.control, host="127.0.0.1", port=8092, access_log=False, log_level="warning")))

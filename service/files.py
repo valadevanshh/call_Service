@@ -283,6 +283,10 @@ class _LocalBox:
     async def __aexit__(self, *_exc):
         return False
 
+    async def exists(self) -> bool:
+        """voices.make_samples() asks the storage box, the same way the old blob container did."""
+        return self.root.is_dir()
+
 
 def storage(**_options):
     root = root_dir()

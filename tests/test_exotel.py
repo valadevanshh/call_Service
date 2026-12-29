@@ -264,6 +264,38 @@ def test_stream_websocket_matches_the_call_and_speaks_plivo_events(monkeypatch, 
         exotel._routes_on = False
 
 
+@pytest.mark.parametrize("body, amount, currency", [
+    ({"Balance": {"Amount": 500}}, 500.0, "INR"),
+    ({"Balance": {"Amount": "500.25"}}, 500.25, "INR"),
+    ({"Account": {"BalanceData": {"Balance": "1543.75", "Currency": "INR"}}}, 1543.75, "INR"),
+    ({"Account": {"BalanceData": {"Balance": {"Amount": "88"}, "Currency": "INR"}}}, 88.0, "INR"),
+])
+def test_balance_parser_reads_amount_from_live_and_documented_payloads(body, amount, currency):
+    assert exotel.parse_balance(body) == (amount, currency)
+
+
+def test_health_uses_balance_amount_instead_of_zero(monkeypatch, exotel_env):
+    class Fake:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def get(self, path, params=None):
+            assert path == "Balance.json"
+            return httpx.Response(200, json={"Balance": {"Amount": 500}})
+
+    monkeypatch.setattr(exotel, "client", lambda: Fake())
+    got = asyncio.run(exotel.health())
+    assert got["ok"] is True and got["amount"] == 500.0 and got["currency"] == "INR"
+
+    monkeypatch.setattr(telephony, "provider", lambda: "exotel")
+    ok, amounts, _note, stored = asyncio.run(telephony.health())
+    assert ok and stored["amount"] == 500.0 and stored["currency"] == "INR"
+    assert amounts["Exotel"] == pytest.approx(500 * 100 / 9000)
+
+
 def test_gemini_only_main_module_imports_without_openai(monkeypatch):
     monkeypatch.delenv("VOICE_OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "g-only")
