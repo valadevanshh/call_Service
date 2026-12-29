@@ -151,27 +151,60 @@ def test_line_turns_exotel_pcm_into_plivo_mulaw_and_back():
     assert played == exotel.mulaw_to_pcm(mulaw)
 
 
+def test_list_form_data_is_rejected_by_async_client():
+    """The live failure: httpx.AsyncClient cannot POST data=[('From', ...)]."""
+    async def run():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+        async with httpx.AsyncClient(transport=transport) as web:
+            with pytest.raises(RuntimeError, match="sync request"):
+                await web.post("https://api.exotel.com/v1/Accounts/x/Calls/connect.json",
+                               data=[("From", "+919800000001"), ("CallerId", "02246181185")])
+            reply = await web.post("https://api.exotel.com/v1/Accounts/x/Calls/connect.json",
+                                   content=exotel.encode_form([("From", "+919800000001")]), headers=exotel.FORM)
+            assert reply.status_code == 200
+    asyncio.run(run())
+
+
 def test_dial_posts_connect_json(monkeypatch, exotel_env):
     asked = []
 
-    class Fake:
-        async def __aenter__(self):
-            return self
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"Call": {"Sid": "CA123", "Status": "in-progress"}})
 
-        async def __aexit__(self, *_):
-            pass
+    def make_client():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 base_url="https://api.exotel.com/v1/Accounts/devkraft8/",
+                                 auth=("key-1", "token-1"))
 
-        async def post(self, path, data):
-            asked.append((path, data))
-            return httpx.Response(200, json={"Call": {"Sid": "CA123", "Status": "in-progress"}})
-
-    monkeypatch.setattr(exotel, "client", lambda: Fake())
+    monkeypatch.setattr(exotel, "client", make_client)
     call = a_call()
     asyncio.run(exotel.dial(call))
     assert call.uuid == "CA123" and call.state == "ringing"
-    assert asked[0][0] == "Calls/connect.json"
-    body = dict(asked[0][1])
-    assert body["StreamType"] == "bidirectional" and body["From"] == "+919800000001"
+    assert asked[0].url.path.endswith("/Calls/connect.json")
+    body = asked[0].content.decode()
+    assert "StreamType=bidirectional" in body and "From=%2B919800000001" in body
+    assert asked[0].headers["content-type"].startswith("application/x-www-form-urlencoded")
+
+
+def test_hang_up_puts_through_async_httpx_client(monkeypatch, exotel_env):
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append((request.method, str(request.url), request.content))
+        if request.url.path.endswith("/ActiveLegs.json"):
+            return httpx.Response(200, json={"Legs": [{"Sid": "LEG1"}]})
+        return httpx.Response(200, json={"Legs": {"Sid": "LEG1", "LastAction": "hangup"}})
+
+    def make_client():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 base_url="https://api.exotel.com/v1/Accounts/devkraft8/")
+
+    monkeypatch.setattr(exotel, "client", make_client)
+    call = a_call(uuid="CA999", state="talking")
+    asyncio.run(exotel.hang_up(call))
+    assert asked[0][0] == "GET" and asked[0][1].endswith("/Calls/CA999/ActiveLegs.json")
+    assert asked[1][0] == "PUT" and b"Action=hangup" in asked[1][2]
 
 
 def test_status_callback_maps_busy_and_no_answer(monkeypatch, tmp_path):

@@ -20,6 +20,7 @@ import json
 import os
 import re
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import Request, Response, WebSocket, WebSocketDisconnect
@@ -126,6 +127,14 @@ def connect_form(call, *, public_url: str) -> list[tuple[str, str]]:
     return fields
 
 
+def encode_form(fields: list[tuple[str, str]]) -> bytes:
+    """AsyncClient cannot POST a list of pairs: that body is a sync stream and httpx refuses it."""
+    return urlencode(fields).encode()
+
+
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
 def client() -> httpx.AsyncClient:
     host, sid = exotel_host(), env("EXOTEL_ACCOUNT_SID")
     return httpx.AsyncClient(base_url=f"https://{host}/v1/Accounts/{sid}/",
@@ -197,7 +206,7 @@ async def dial(call) -> None:
     call.can_transfer = lambda: False     # Exotel transfer is a different flow; the team is asked to call back
     call.start_brain()
     async with client() as web:
-        reply = await web.post("Calls/connect.json", data=connect_form(call, public_url=phone.public_url))
+        reply = await web.post("Calls/connect.json", content=encode_form(connect_form(call, public_url=phone.public_url)), headers=FORM)
     call.log("dialled", http=reply.status_code, reply=reply.text[:300])
     if reply.status_code >= 300:
         call.result["hangup_cause"] = f"not dialled: {reply.text[:200]}"
@@ -225,7 +234,7 @@ async def hang_up(call) -> None:
                     sid = (leg.get("Leg") or leg).get("Sid") or (leg.get("Leg") or leg).get("sid")
                     if not sid:
                         continue
-                    reply = await web.put(f"Calls/{call.uuid}/Legs/{sid}.json", data={"Action": "hangup"})
+                    reply = await web.put(f"Calls/{call.uuid}/Legs/{sid}.json", content=encode_form([("Action", "hangup")]), headers=FORM)
                     hung = reply.status_code
                     if reply.status_code < 300:
                         break
