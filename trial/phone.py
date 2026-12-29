@@ -766,7 +766,12 @@ async def dial(call: Call) -> None:
         call.uuid = reply.json().get("request_uuid")
 
 
+hang_up_hook = None     # set by the service when TELEPHONY_PROVIDER is not Plivo
+
+
 async def hang_up_phone(call: Call) -> None:
+    if hang_up_hook:
+        return await hang_up_hook(call)
     if call.uuid and call.state != "done":
         async with plivo() as web:
             for path in (f"Call/{call.uuid}/", f"Request/{call.uuid}/"):

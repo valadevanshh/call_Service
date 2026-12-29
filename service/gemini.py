@@ -363,6 +363,8 @@ class GeminiCall(CampaignCall):
             if content.get("interrupted"):
                 self.log("interrupted", unsaid=round(len(self.waiting) / phone.RATE, 1))
                 self.stop_softly()
+                if self.phone is not None and hasattr(self.phone, "clear"):
+                    await self.phone.clear()    # Exotel keeps playing what it already has until it is told to drop it
                 to_phone = ToPhone()        # the old one still holds the end of the sentence, which would be heard before the next
             for pcm in spoken(content):
                 self.coming = 0.0

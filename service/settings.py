@@ -12,6 +12,10 @@ APP_ENV = (os.environ.get("APP_ENV") or "dev").strip().lower()
 if APP_ENV not in ("dev", "prod"):
     raise SystemExit(f"APP_ENV must be dev or prod, got {APP_ENV!r}")
 
+TELEPHONY_PROVIDERS = ("plivo", "exotel")
+EXOTEL_NEEDED = ("EXOTEL_ACCOUNT_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "EXOTEL_FROM_NUMBER")
+PLIVO_NEEDED = ("PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "PLIVO_FROM_NUMBER")
+
 
 def numbers(name: str) -> set[str]:
     return {"+" + re.sub(r"\D", "", n) for n in os.environ.get(name, "").split(",") if n.strip()}
@@ -30,6 +34,25 @@ def may_ring(phone: str, campaign_id: object = "") -> bool:
 
 def is_test(campaign_id: object) -> bool:
     return APP_ENV == "dev" and str(campaign_id) not in REAL_CAMPAIGNS
+
+
+def telephony_provider() -> str:
+    """plivo unless TELEPHONY_PROVIDER says otherwise. Empty means Plivo, so old env files keep working."""
+    name = (os.environ.get("TELEPHONY_PROVIDER") or "plivo").strip().lower()
+    if name not in TELEPHONY_PROVIDERS:
+        raise SystemExit(f"TELEPHONY_PROVIDER must be plivo or exotel, got {name!r}")
+    return name
+
+
+def missing_telephony(provider: str | None = None) -> list[str]:
+    """Env names the selected phone company still needs. The other company's keys may stay empty."""
+    needed = EXOTEL_NEEDED if (provider or telephony_provider()) == "exotel" else PLIVO_NEEDED
+    return [name for name in needed if not (os.environ.get(name) or "").strip()]
+
+
+def exotel_host() -> str:
+    raw = (os.environ.get("EXOTEL_SUBDOMAIN") or "api.exotel.com").strip()
+    return raw.removeprefix("https://").removeprefix("http://").strip("/")
 
 
 def database() -> dict:

@@ -16,7 +16,7 @@ import httpx
 import uvicorn
 from fastapi import HTTPException
 
-from . import browser, files, gemini, money, sample, settings, store, talk, voices
+from . import browser, files, gemini, money, sample, settings, store, talk, telephony, voices
 from .keys import unlock
 from .listening import live
 from .talk import CampaignCall, build_prompt, short_name
@@ -32,7 +32,7 @@ LOW_BALANCE = 500    # rupees at Plivo, OpenAI or Google. Below that an email go
 REFUSED_WAIT = 15    # seconds without new calls after Plivo said that all lines are taken
 KEY_NAMES = {("voice", "openai"): "VOICE_OPENAI_API_KEY", ("voice", "google"): "GEMINI_API_KEY"}
 PROMPT = (Path(__file__).parent / "prompt.txt").read_text()
-UNREACHED = {"busy": ("busy", "rejected", "declined"), "no_answer": ("no answer", "unanswered", "not reachable", "ring timeout", "cancel", "unavailable", "switched")}
+UNREACHED = {"busy": ("busy", "rejected", "declined"), "no_answer": ("no answer", "no-answer", "unanswered", "not reachable", "ring timeout", "cancel", "unavailable", "switched")}
 NOT_US = "our address leads to another version of the service"
 NO_LINE = ("concurrency limit", "too many requests", NOT_US)    # nobody's phone rang
 ME = uuid4().hex     # this running copy of the service
@@ -78,21 +78,15 @@ async def load_keys(pool) -> None:
     for row in await store.services(pool):
         text = unlock(row["secret"], f"{row['kind']}:{row['provider']}")
         if row["kind"] == "phone":
-            os.environ["PLIVO_AUTH_ID"], os.environ["PLIVO_AUTH_TOKEN"] = text.split(":", 1)
-            phone.FROM = row["settings"]["from_number"]
+            telephony.apply_keys(row["kind"], row["provider"], text, row["settings"] or {})
         elif (row["kind"], row["provider"]) in KEY_NAMES:
             os.environ[KEY_NAMES[row["kind"], row["provider"]]] = text
 
 
 async def check_companies(pool) -> tuple[str, ...]:
     """So nobody's phone rings for nothing. The companies whose voices can call now; none if the phone company does not work."""
-    async with phone.plivo() as web:
-        reply = await web.get("")
-    credit = float(reply.json().get("cash_credits", 0)) if reply.status_code == 200 else 0.0
-    line = reply.status_code == 200 and credit > 0.5
-    await store.health(pool, "phone", "plivo", ok=line, note="" if line else f"Plivo answered {reply.status_code}, balance {credit:.2f}",
-                       balance={"amount": round(credit, 2), "currency": "USD", "source": "Plivo"} if reply.status_code == 200 else None)
-    amounts = {"Plivo": credit} if reply.status_code == 200 else {}
+    line, amounts, note, balance = await telephony.health()
+    await store.health(pool, "phone", telephony.provider(), ok=line, note=note, balance=balance)
     checks = {"openai": phone.brain_problem, "google": gemini.problem}
     checks = {name: check for name, check in checks.items() if os.environ.get(KEY_NAMES["voice", name])}
     began = asyncio.get_running_loop().time()
@@ -188,7 +182,7 @@ async def one_call(pool, job: dict) -> None:
         # Gemini says it live, in one voice with the rest. It is ready by the time they have said their own "hello?".
         call.hello = b"" if provider == "google" else await voices.hello(provider, call.model_name, call.voice, call.hello_text) or b""
         if await reaches_us():      # the last thing before their phone rings
-            await phone.dial(call)
+            await telephony.dial(call)
         else:
             call.result["hangup_cause"] = NOT_US
             await call.finish()
@@ -199,7 +193,7 @@ async def one_call(pool, job: dict) -> None:
     except Exception as exc:
         print("call failed:", job["id"], f"{type(exc).__name__}: {exc}"[:300], flush=True)
         if call:
-            await phone.hang_up_phone(call)
+            await telephony.hang_up(call)
             call.result.setdefault("hangup_cause", "ended by us")
         saved = {"answered": False, "result": "our_fault", "error": f"{type(exc).__name__}: {exc}"[:200], "ended_by": None, "seconds": 0,
                  "dollars": (call.voice_seconds * phone.GPT_PRICE_PER_SECOND + call.helper_cost) if call else 0}
@@ -342,9 +336,12 @@ async def scheduler(pool, stopping: asyncio.Event) -> None:
 
 
 async def main() -> None:
+    telephony.install()
+    if problem := telephony.config_problem():
+        raise SystemExit(problem)
     phone.public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")
     if not phone.public_url.startswith("https://"):
-        raise SystemExit("PUBLIC_URL must be the https address Plivo can reach")
+        raise SystemExit("PUBLIC_URL must be the https address the phone company can reach")
     beat["at"] = asyncio.get_running_loop().time()
     pool = await store.connect()
     stopping = asyncio.Event()
