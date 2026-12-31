@@ -137,8 +137,30 @@ FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 
 def client() -> httpx.AsyncClient:
     host, sid = exotel_host(), env("EXOTEL_ACCOUNT_SID")
+    # Same Basic Auth as dial: API key as username, API token as password.
     return httpx.AsyncClient(base_url=f"https://{host}/v1/Accounts/{sid}/",
-                             auth=(env("EXOTEL_API_KEY"), env("EXOTEL_API_TOKEN")), timeout=20)
+                             auth=httpx.BasicAuth(env("EXOTEL_API_KEY"), env("EXOTEL_API_TOKEN")), timeout=20)
+
+
+def leg_sids(body) -> list[str]:
+    """ActiveLegs.json is {"Legs":[{"Sid":...}]} ; some accounts wrap each item as {"Leg":{...}}."""
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return []
+    if not isinstance(body, dict):
+        return []
+    found = body.get("Legs") or body.get("legs") or []
+    if isinstance(found, dict):
+        found = found.get("Leg") or found.get("leg") or [found]
+    out = []
+    for leg in found if isinstance(found, list) else [found]:
+        item = (leg.get("Leg") or leg.get("leg") or leg) if isinstance(leg, dict) else {}
+        sid = item.get("Sid") or item.get("sid")
+        if sid:
+            out.append(sid)
+    return out
 
 
 def call_sid_of(body: dict) -> str | None:
@@ -221,26 +243,45 @@ async def dial(call) -> None:
 
 
 async def hang_up(call) -> None:
+    """End the Voicebot stream first: that is how Connect Voice AI / AgentStream hangs up.
+    Legs hang-up is a fallback. Trial keys often get 401 on ActiveLegs (Legs API not enabled)."""
     line = lines.get(id(call))
+    stopped = False
     if line:
         await line.finish()
-    if call.uuid and call.state != "done":
-        try:
-            async with client() as web:
-                legs = await web.get(f"Calls/{call.uuid}/ActiveLegs.json")
-                found = (legs.json().get("Legs") or legs.json().get("legs") or []) if legs.status_code == 200 else []
-                hung = 0
-                for leg in found:
-                    sid = (leg.get("Leg") or leg).get("Sid") or (leg.get("Leg") or leg).get("sid")
-                    if not sid:
-                        continue
-                    reply = await web.put(f"Calls/{call.uuid}/Legs/{sid}.json", content=encode_form([("Action", "hangup")]), headers=FORM)
-                    hung = reply.status_code
-                    if reply.status_code < 300:
-                        break
-                call.log("hang_up_sent", http=hung or legs.status_code)
-        except Exception as exc:
-            call.log("hang_up_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        stopped = True
+    if not call.uuid or call.state == "done":
+        if stopped:
+            call.log("hang_up_sent", http=200, via="stream")
+        return
+    try:
+        async with client() as web:
+            sids = [call.leg_sid] if getattr(call, "leg_sid", None) else []
+            listed = None
+            if not sids:
+                listed = await web.get(f"Calls/{call.uuid}/ActiveLegs.json")
+                if listed.status_code == 200:
+                    try:
+                        sids = leg_sids(listed.json())
+                    except ValueError:
+                        sids = leg_sids(listed.text)
+            hung, detail = (listed.status_code if listed is not None else 0), (listed.text[:200] if listed is not None else "")
+            for sid in sids:
+                # Docs: PUT /v1/Accounts/{sid}/Calls/{CallSid}/Legs/{LegSid}  Action=hangup
+                reply = await web.put(f"Calls/{call.uuid}/Legs/{sid}", content=encode_form([("Action", "hangup")]), headers=FORM)
+                hung, detail = reply.status_code, reply.text[:200]
+                if reply.status_code < 300:
+                    break
+                reply = await web.put(f"Calls/{call.uuid}/Legs/{sid}.json", content=encode_form([("Action", "hangup")]), headers=FORM)
+                hung, detail = reply.status_code, reply.text[:200]
+                if reply.status_code < 300:
+                    break
+            # A 401 on Legs is common on trial keys: the stream stop above is what ends a Voicebot call.
+            call.log("hang_up_sent", http=hung or (200 if stopped else 0),
+                     via="legs" if hung and hung < 300 else ("stream" if stopped else "none"),
+                     detail="" if hung and hung < 300 else detail)
+    except Exception as exc:
+        call.log("hang_up_failed", error=f"{type(exc).__name__}: {exc}"[:200])
 
 
 def find_call(*, token: str | None = None, sid: str | None = None, numbers: tuple[str, ...] = ()) -> Any:
@@ -353,6 +394,8 @@ class ExotelLine:
                 self.pending.clear()
             await self.ws.send_json(clear_event(self.stream_sid))
             await self.ws.send_json(stop_event(self.stream_sid))
+            if hasattr(self.ws, "close"):
+                await self.ws.close()
         except (RuntimeError, WebSocketDisconnect):
             pass
         self.closed = True
@@ -417,6 +460,8 @@ def attach_routes(app) -> None:
         lines[id(call)] = line
         if info.get("call_sid"):
             call.uuid = info["call_sid"]
+        if info.get("leg_sid"):
+            call.leg_sid = info["leg_sid"]
         call.log("line_open")
         try:
             await call.talk(line)

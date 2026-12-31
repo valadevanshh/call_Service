@@ -26,7 +26,7 @@ RATE = 24_000
 LONGEST = 100          # seconds
 QUIET = 1.0            # the doctor answers when she has been silent this long
 HERE = Path(__file__).parent / "sample"
-PROMPT = (Path(__file__).parent / "prompt.txt").read_text()
+PROMPT = (Path(__file__).parent / "prompt.txt").read_text(encoding="utf-8")
 FIELDS = [
     {"key": "coming", "label": "Are they coming, and on which of the two days", "type": "text", "required": True},
     {"key": "travel", "label": "From which city and by what they travel", "type": "text", "required": True},

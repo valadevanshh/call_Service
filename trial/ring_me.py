@@ -118,7 +118,7 @@ async def run(ending: str, label: str, check: bool) -> None:
             raise SystemExit("The public address does not lead here. Nobody was rung")
         await main.one_call(pool, job)
         for path in sorted(phone.CALLS.glob(f"campaign-{str(job['campaign_id'])[:8]}/**/transcript.txt")):
-            print(path.parent, "\n" + path.read_text(), flush=True)
+            print(path.parent, "\n" + path.read_text(encoding="utf-8"), flush=True)
     finally:
         if tunnel and tunnel.returncode is None:
             tunnel.terminate()

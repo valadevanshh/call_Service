@@ -244,7 +244,7 @@ async def recover(pool, root: Path | None = None) -> int:
                 if pcm and not (dest / "recording.wav").exists():
                     await asyncio.to_thread((dest / "recording.wav").write_bytes, await asyncio.to_thread(as_wav, pcm))
                 if not (dest / "transcript.txt").exists():
-                    await asyncio.to_thread((dest / "transcript.txt").write_bytes, left["transcript"].encode())
+                    await asyncio.to_thread((dest / "transcript.txt").write_bytes, left["transcript"].encode("utf-8"))
                 await store.save_interrupted(
                     pool,
                     left,
