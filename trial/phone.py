@@ -40,7 +40,8 @@ def read_text(path: Path) -> str:
 
 
 def write_text(path: Path, text: str) -> None:
-    Path(path).write_text(text, encoding=UTF8)
+    # newline='\n': Windows write_text otherwise turns every line into CRLF.
+    Path(path).write_text(text, encoding=UTF8, newline="\n")
 
 import httpx
 import uvicorn
@@ -301,7 +302,7 @@ class Call:
         line = {"t": round(time.monotonic() - self.born, 2), "at": datetime.now(INDIA).isoformat(timespec="milliseconds"),
                 "event": event, **more}
         try:
-            with (self.folder / "events.jsonl").open("a", encoding=UTF8) as out:
+            with (self.folder / "events.jsonl").open("a", encoding=UTF8, newline="\n") as out:
                 out.write(json.dumps(line, ensure_ascii=False) + "\n")
         except Exception as exc:  # a log write must never end a live call
             try:

@@ -15,7 +15,9 @@ def test_write_and_read_text_keep_indian_scripts(tmp_path):
     path = tmp_path / "transcript.txt"
     phone.write_text(path, HINDI + "\n" + GUJARATI)
     assert phone.read_text(path) == HINDI + "\n" + GUJARATI
-    assert path.read_bytes().decode("utf-8") == HINDI + "\n" + GUJARATI
+    raw = path.read_bytes()
+    assert b"\r" not in raw
+    assert raw.decode("utf-8") == HINDI + "\n" + GUJARATI
 
 
 def test_windows_default_encoding_cannot_write_devanagari(tmp_path):

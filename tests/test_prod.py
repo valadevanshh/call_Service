@@ -119,8 +119,10 @@ def test_low_money_is_written_where_the_alert_looks(monkeypatch, capsys, dollars
     monkeypatch.setattr(main.store, "health", nothing)
     monkeypatch.setattr(main.store, "spend", spend)
     monkeypatch.setattr(money, "spent", {})
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "plivo")
     monkeypatch.setenv("VOICE_OPENAI_API_KEY", "x")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("EXOTEL_API_KEY", raising=False)
     assert asyncio.run(main.check_companies(None)) == (() if problem else ("openai",))
     said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("ALERT")]
     assert len(said) == len(words) and all(line.startswith(w) for line, w in zip(said, words))

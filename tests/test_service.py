@@ -6,6 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "trial")]
+os.environ.setdefault("ENV_FILE", str(Path(__file__).resolve().parent / "no-such.env"))
 os.environ.update(APP_ENV="dev", PGDATABASE="agenda-dev", PGHOST="none.invalid", CALL_KEYS_SECRET="x" * 40, ONLY_CALL_THESE_NUMBERS="919800000001")
 
 import pytest  # noqa: E402
