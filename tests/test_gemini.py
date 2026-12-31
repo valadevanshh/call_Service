@@ -230,7 +230,7 @@ def test_gemini_asks_for_them_as_people_do_and_gets_no_line_to_read_out():
     from pathlib import Path
 
     from service import talk
-    template = (Path(talk.__file__).parent / "prompt.txt").read_text()
+    template = (Path(talk.__file__).parent / "prompt.txt").read_text(encoding="utf-8")
 
     def told(name, provider, promised=False, **details):
         config = {"fields": [], "spoken_name": "Onco Update", "prompt": "About it.", "agent": {"provider": provider, "personality": "Quick.", "style": {}}}

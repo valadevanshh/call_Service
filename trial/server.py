@@ -153,7 +153,7 @@ def callback_result(when: str | None, in_minutes: float | None = None) -> tuple[
 
 
 def instructions(style: str) -> str:
-    return f"{right_now()}\n\n{(HERE / 'keya.txt').read_text()}\nYour voice:\n{STYLES[style]}{TOOL_RULES}"
+    return f"{right_now()}\n\n{(HERE / 'keya.txt').read_text(encoding='utf-8')}\nYour voice:\n{STYLES[style]}{TOOL_RULES}"
 
 
 def setup_message(voice: str, language: str, style: str, temperature: float, pause_ms: int) -> dict:

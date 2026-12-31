@@ -31,7 +31,7 @@ READ_EVERY = 120     # seconds between two tries to read the answers of calls wh
 LOW_BALANCE = 500    # rupees at Plivo, OpenAI or Google. Below that an email goes out: deploy/alerts.sh looks for "ALERT low balance" in the log
 REFUSED_WAIT = 15    # seconds without new calls after Plivo said that all lines are taken
 KEY_NAMES = {("voice", "openai"): "VOICE_OPENAI_API_KEY", ("voice", "google"): "GEMINI_API_KEY"}
-PROMPT = (Path(__file__).parent / "prompt.txt").read_text()
+PROMPT = (Path(__file__).parent / "prompt.txt").read_text(encoding="utf-8")
 UNREACHED = {"busy": ("busy", "rejected", "declined"), "no_answer": ("no answer", "no-answer", "unanswered", "not reachable", "ring timeout", "cancel", "unavailable", "switched")}
 NOT_US = "our address leads to another version of the service"
 NO_LINE = ("concurrency limit", "too many requests", NOT_US)    # nobody's phone rang

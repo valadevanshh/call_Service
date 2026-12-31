@@ -32,6 +32,16 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+UTF8 = "utf-8"
+
+
+def read_text(path: Path) -> str:
+    return Path(path).read_text(encoding=UTF8)
+
+
+def write_text(path: Path, text: str) -> None:
+    Path(path).write_text(text, encoding=UTF8)
+
 import httpx
 import uvicorn
 import websockets
@@ -281,7 +291,7 @@ class Call:
     team_index = 0
 
     def prompt(self) -> str:
-        return (HERE / "ticket_prompt.txt").read_text().replace("{name}", self.person["name"]).replace(
+        return read_text(HERE / "ticket_prompt.txt").replace("{name}", self.person["name"]).replace(
             "{short}", self.person["short"])
 
     async def details(self) -> tuple[dict, float]:
@@ -290,13 +300,22 @@ class Call:
     def log(self, event: str, **more) -> None:
         line = {"t": round(time.monotonic() - self.born, 2), "at": datetime.now(INDIA).isoformat(timespec="milliseconds"),
                 "event": event, **more}
-        with (self.folder / "events.jsonl").open("a") as out:
-            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+        try:
+            with (self.folder / "events.jsonl").open("a", encoding=UTF8) as out:
+                out.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except Exception as exc:  # a log write must never end a live call
+            try:
+                print("event log not written:", type(exc).__name__, flush=True)
+            except Exception:
+                pass
         if event in ("brain_failed", "brain_refused", "brain_error") and more.get("error"):
             self.result["fault"] = more["error"]      # the line itself only says "Normal Hangup" then
         if event != "text":
-            print(self.person["id"], self.person["short"], "|", event, "|",
-                  " ".join(f"{k}={v}" for k, v in more.items())[:160], flush=True)
+            try:
+                print(self.person["id"], self.person["short"], "|", event, "|",
+                      " ".join(f"{k}={v}" for k, v in more.items())[:160], flush=True)
+            except Exception:
+                pass
 
     def heard(self, who: str, text: str, start_ms: int) -> None:
         # Both can talk at once, so each keeps their own line until they pause or the other has taken over.
@@ -666,8 +685,14 @@ class Call:
             await asyncio.gather(self.brain, return_exceptions=True)
         talked = bool(self.recorder)
         if talked:
-            await asyncio.to_thread(self.recorder.save, self.folder / "recording.wav")
-            (self.folder / "transcript.txt").write_text(self.written())
+            try:
+                await asyncio.to_thread(self.recorder.save, self.folder / "recording.wav")
+            except Exception as exc:
+                self.log("recording_not_saved", error=f"{type(exc).__name__}: {exc}"[:200])
+            try:
+                write_text(self.folder / "transcript.txt", self.written())
+            except Exception as exc:  # Hindi on Windows must not keep the call from being marked done
+                self.log("transcript_not_saved", error=f"{type(exc).__name__}: {exc}"[:200])
         self.result.update(
             id=self.person["id"], name=self.person["name"], answered=talked,
             ai_cost_usd=round(self.voice_seconds * GPT_PRICE_PER_SECOND + self.helper_cost, 4))
@@ -677,7 +702,10 @@ class Call:
                 self.result["ai_cost_usd"] = round(self.result["ai_cost_usd"] + cost, 4)
             except Exception as exc:  # the call itself is already saved
                 self.log("details_failed", error=f"{type(exc).__name__}: {exc}"[:300])
-        (self.folder / "result.json").write_text(json.dumps(self.result, ensure_ascii=False, indent=1))
+        try:
+            write_text(self.folder / "result.json", json.dumps(self.result, ensure_ascii=False, indent=1))
+        except Exception as exc:
+            self.log("result_not_saved", error=f"{type(exc).__name__}: {exc}"[:200])
         self.state = "done"
         self.log("done", answered=talked, ended_by=self.result["ended_by"], cause=self.result.get("hangup_cause"),
                  seconds=self.result.get("seconds"), ai_cost_usd=self.result["ai_cost_usd"])
@@ -709,7 +737,7 @@ async def ticket_details(transcript: list[dict]) -> tuple[dict, float]:
                             "agreed to; the last correction counts. Leave a field empty if it was not said. Never guess. "
                             "The transcript was made by speech recognition, so names and cities may be misheard: list "
                             "doubtful ones under unclear. The conference is 5 to 7 February 2027 in Mumbai. "
-                            "These were Keya's instructions:\n\n" + (HERE / "ticket_prompt.txt").read_text(),
+                            "These were Keya's instructions:\n\n" + read_text(HERE / "ticket_prompt.txt"),
             "input": talk,
             "text": {"format": {"type": "json_schema", "name": "ticket", "strict": True, "schema": schema}},
         })
@@ -936,7 +964,7 @@ control = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 async def dial_people(body: dict) -> dict:
     """Calls the given people from contacts.json, a little apart, all at the same time."""
     global stopped
-    people = {p["id"]: p for p in json.loads((CALLS / "contacts.json").read_text())}
+    people = {p["id"]: p for p in json.loads(read_text(CALLS / "contacts.json"))}
     unknown = [i for i in body["ids"] if i not in people]
     busy = [c for c in calls.values() if c.state != "done"]
     if unknown:

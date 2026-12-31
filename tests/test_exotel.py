@@ -128,6 +128,9 @@ def test_line_turns_exotel_pcm_into_plivo_mulaw_and_back():
         async def send_json(self, data):
             sent.append(data)
 
+        async def close(self):
+            sent.append({"event": "closed"})
+
     line = exotel.ExotelLine(Socket(), stream_sid="MZ9")
 
     async def run():
@@ -146,7 +149,7 @@ def test_line_turns_exotel_pcm_into_plivo_mulaw_and_back():
 
     mulaw = asyncio.run(run())
     kinds = [m["event"] for m in sent]
-    assert "media" in kinds and "clear" in kinds and kinds[-1] == "stop"
+    assert "media" in kinds and "clear" in kinds and "stop" in kinds and kinds[-1] == "closed"
     played = b"".join(base64.b64decode(m["media"]["payload"]) for m in sent if m["event"] == "media")
     assert played == exotel.mulaw_to_pcm(mulaw)
 
@@ -198,13 +201,45 @@ def test_hang_up_puts_through_async_httpx_client(monkeypatch, exotel_env):
 
     def make_client():
         return httpx.AsyncClient(transport=httpx.MockTransport(handler),
-                                 base_url="https://api.exotel.com/v1/Accounts/devkraft8/")
+                                 base_url="https://api.exotel.com/v1/Accounts/devkraft8/",
+                                 auth=httpx.BasicAuth("key-1", "token-1"))
 
     monkeypatch.setattr(exotel, "client", make_client)
     call = a_call(uuid="CA999", state="talking")
     asyncio.run(exotel.hang_up(call))
     assert asked[0][0] == "GET" and asked[0][1].endswith("/Calls/CA999/ActiveLegs.json")
-    assert asked[1][0] == "PUT" and b"Action=hangup" in asked[1][2]
+    assert asked[1][0] == "PUT" and "/Calls/CA999/Legs/LEG1" in asked[1][1] and b"Action=hangup" in asked[1][2]
+
+
+def test_hang_up_legs_401_still_stops_the_stream(monkeypatch, exotel_env):
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        assert request.headers.get("authorization", "").startswith("Basic ")
+        return httpx.Response(401, json={"RestException": {"Status": 401, "Message": "Authentication failed", "Code": 1010}})
+
+    def make_client():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 base_url="https://api.exotel.com/v1/Accounts/devkraft8/",
+                                 auth=httpx.BasicAuth("key-1", "token-1"))
+
+    class Line:
+        def __init__(self):
+            self.stopped = False
+
+        async def finish(self):
+            self.stopped = True
+
+    monkeypatch.setattr(exotel, "client", make_client)
+    call = a_call(uuid="CA401", state="talking")
+    line = Line()
+    exotel.lines[id(call)] = line
+    try:
+        asyncio.run(exotel.hang_up(call))
+    finally:
+        exotel.lines.pop(id(call), None)
+    assert line.stopped and asked and asked[0].url.path.endswith("/ActiveLegs.json")
 
 
 def test_status_callback_maps_busy_and_no_answer(monkeypatch, tmp_path):
